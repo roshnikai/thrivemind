@@ -12,6 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { supabase } from '../lib/supabase';
 import * as Linking from 'expo-linking';
+import { subscribeToRecoveryUrl } from '../lib/recoveryLink';
 
 export default function ResetPasswordScreen() {
   console.log(
@@ -28,7 +29,6 @@ export default function ResetPasswordScreen() {
   const [saving, setSaving] = useState(false);
   const [recoveryReady, setRecoveryReady] = useState(false);
   const [message, setMessage] = useState('');
-  const [recoveryEventReceived, setRecoveryEventReceived] = useState(false);
   const processedUrls = useRef(new Set<string>());
 
   useEffect(() => {
@@ -43,6 +43,50 @@ export default function ResetPasswordScreen() {
         setRecoveryReady(true);
       }
     });
+
+    
+    const isRecoveryUrl = (incomingUrl: string | null) => {
+      if (!incomingUrl) return false;
+
+      try {
+        const url = new URL(incomingUrl);
+
+        const hashParams = new URLSearchParams(
+          url.hash.startsWith('#')
+            ? url.hash.slice(1)
+            : url.hash
+        );
+
+        const authError =
+          hashParams.get('error') ||
+          url.searchParams.get('error');
+
+        const authErrorCode =
+          hashParams.get('error_code') ||
+          url.searchParams.get('error_code');
+
+        // Authentication errors are still recovery-related URLs.
+        if (authError || authErrorCode) {
+          return true;
+        }
+
+        const code = url.searchParams.get('code');
+
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+        const recoveryType = hashParams.get('type');
+
+        return (
+          !!code ||
+          (!!accessToken &&
+            !!refreshToken &&
+            recoveryType === 'recovery')
+        );
+      } catch (error) {
+        console.error('Unable to parse incoming recovery URL:', error);
+        return false;
+      }
+    };
 
     const initializeRecovery = async (incomingUrl: string | null) => {
       if (!mounted) return;
@@ -59,7 +103,7 @@ export default function ResetPasswordScreen() {
 
           processedUrls.current.add(incomingUrl);
 
-          console.log('[RECOVERY URL]', incomingUrl);
+          console.log('[RECOVERY] URL received');
 
           const url = new URL(incomingUrl);
           const code = url.searchParams.get('code');
@@ -69,6 +113,32 @@ export default function ResetPasswordScreen() {
               ? url.hash.slice(1)
               : url.hash
           );
+
+          // Check whether Supabase rejected the recovery link.
+          const authError =
+            hashParams.get('error') ||
+            url.searchParams.get('error');
+
+          const authErrorCode =
+            hashParams.get('error_code') ||
+            url.searchParams.get('error_code');
+
+          const authErrorDescription =
+            hashParams.get('error_description') ||
+            url.searchParams.get('error_description');
+
+          if (authError || authErrorCode) {
+            if (authErrorCode === 'otp_expired') {
+              throw new Error(
+                'This password reset link has expired or has already been used. Please request a new password reset email.'
+              );
+            }
+
+            throw new Error(
+              authErrorDescription ||
+              'Supabase could not verify your password reset link. Please request a new one.'
+            );
+          }
 
           const accessToken = hashParams.get('access_token');
           const refreshToken = hashParams.get('refresh_token');
@@ -140,22 +210,42 @@ export default function ResetPasswordScreen() {
     };
 
     // Listen for links received while the app is already running.
-    const linkingSubscription =
-      Platform.OS !== 'web'
-        ? Linking.addEventListener('url', ({ url }) => {
-            void initializeRecovery(url);
-          })
-        : null;
+    const recoveryUrlSubscription = subscribeToRecoveryUrl((url) => {
+      console.log('[RESET] Processing recovery URL received by root');
+      void initializeRecovery(url);
+    });
 
     // Handle the URL that launched the app, or the current web URL.
     const loadInitialUrl = async () => {
       if (Platform.OS === 'web') {
-        await initializeRecovery(
-          typeof window !== 'undefined' ? window.location.href : null
-        );
+        const currentUrl =
+          typeof window !== 'undefined'
+            ? window.location.href
+            : null;
+
+        console.log('[INITIAL RECOVERY URL - WEB]', currentUrl);
+
+        await initializeRecovery(currentUrl);
       } else {
         const initialUrl = await Linking.getInitialURL();
-        await initializeRecovery(initialUrl);
+
+        console.log('[INITIAL RECOVERY URL - NATIVE]', initialUrl);
+
+        if (isRecoveryUrl(initialUrl)) {
+          await initializeRecovery(initialUrl);
+        } else {
+          console.log(
+            '[IGNORING NON-RECOVERY INITIAL URL]',
+            initialUrl
+          );
+
+          if (mounted) {
+            setMessage(
+              'Open your password-reset email and tap its recovery link to continue.'
+            );
+            setLoading(false);
+          }
+        }
       }
     };
 
@@ -166,7 +256,7 @@ export default function ResetPasswordScreen() {
     return () => {
       mounted = false;
       subscription.unsubscribe();
-      linkingSubscription?.remove();
+      recoveryUrlSubscription();
     };
   }, []);
 

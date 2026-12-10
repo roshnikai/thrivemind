@@ -13,6 +13,8 @@ import {
 
 import { supabase } from '../lib/supabase';
 
+import * as ExpoLinking from 'expo-linking';
+
 export default function SignInScreen() {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
 
@@ -56,7 +58,7 @@ export default function SignInScreen() {
           setMessage('Account created successfully!');
         } else {
           setMessage(
-            'Account created. Check your email to confirm your account, then sign in here.'
+            'If you can register with this email, check your inbox for a confirmation link. If you already have an account, sign in instead.'
           );
         }
       }
@@ -86,8 +88,10 @@ export default function SignInScreen() {
       const redirectTo =
         Platform.OS === 'web'
           ? `${window.location.origin}/reset-password`
-          : 'thrivemind://reset-password';
+          : ExpoLinking.createURL('reset-password');
 
+      console.log('[PASSWORD RESET] Redirect URL:', redirectTo);
+      
       const { error } = await supabase.auth.resetPasswordForEmail(
         normalizedEmail,
         { redirectTo }
@@ -194,7 +198,11 @@ export default function SignInScreen() {
         </TouchableOpacity>
 
         {!!message && (
-          <Text accessibilityRole="text" style={styles.message}>
+          <Text
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            style={styles.message}
+          >
             {message}
           </Text>
         )}
